@@ -47,9 +47,23 @@ services:
     restart: unless-stopped
     environment:
       DOMAIN: ${DOMAIN:?defina DOMAIN no .env}
-    ports: ["80:80", "443:443"]
+      # Endereço que o Caddy atende. Padrão: o domínio, com HTTPS automático.
+      # Atrás de outro proxy ou de túnel: ":80" (HTTP puro; quem está na frente cuida do HTTPS).
+      SITE_ADDRESS: ${SITE_ADDRESS:-${DOMAIN}}
+    # Máquina compartilhada: troque as portas no .env, ex. HTTP_BIND=127.0.0.1:8085
+    ports: ["${HTTP_BIND:-80}:80", "${HTTPS_BIND:-443}:443"]
     volumes: [caddydata:/data]
     depends_on: [api]
+
+  # Modo túnel (máquina sem IP público): docker compose --profile tunnel up -d
+  cloudflared:
+    image: cloudflare/cloudflared:2025.11.1
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on: [web]
 
 volumes:
   media:

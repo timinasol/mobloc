@@ -89,6 +89,22 @@ sudo ./instalar.sh
 
 O instalador instala o Docker se faltar e gera todas as senhas e chaves no `.env`. Ele pergunta o domínio, a chave secreta do app da Meta, o administrador e o número do WhatsApp. Depois sobe tudo, e o Caddy emite o certificado HTTPS sozinho. No fim ele mostra a URL e o verify token para cadastrar o webhook na Meta. Pode rodar de novo sem medo: o `.env` e os dados existentes são mantidos.
 
+### Servidor local ou máquina que já tem outra aplicação
+
+O `instalar.sh` verifica se as portas 80/443 já têm dono e sugere o modo certo:
+
+| Modo | Quando usar | Como fica |
+|---|---|---|
+| **1. Direto** | portas 80/443 livres e IP público | o mobloc atende o domínio e emite o HTTPS sozinho |
+| **2. Atrás do proxy existente** | já existe nginx/Apache nas portas 80/443 | o mobloc fica só em `127.0.0.1:8085` (ou na próxima porta livre); o instalador gera `deploy/nginx-<domínio>.conf` e `deploy/apache-<domínio>.conf` prontos, com WebSocket e anexos de 100 MB. Você copia, ativa e roda o `certbot`. O bloco novo só responde pelo domínio do mobloc, e os outros sites não mudam |
+| **3. Cloudflare Tunnel** | máquina sem IP público, atrás de roteador, ou quando não dá para abrir portas | o túnel sai da máquina para a Cloudflare, sem abrir porta no roteador, e o HTTPS vem pronto. Precisa do domínio na Cloudflare (plano gratuito serve). No painel: Zero Trust → Networks → Tunnels, com o *public hostname* apontando para `http://web:80` |
+
+- **Outra aplicação com Postgres ou Redis:** não há conflito. Os do mobloc ficam só dentro da rede do Docker, sem porta publicada.
+- **A Meta precisa alcançar o webhook por HTTPS público.** Nos modos 1 e 2, crie o registro DNS do domínio para o IP público e, se a máquina estiver atrás de roteador, redirecione as portas 80 e 443 dele para a máquina. No modo 3, nada disso é necessário.
+- **Acesso pela rede interna (modos 1 e 2):** se o domínio não abrir de dentro da empresa, mas abrir pelo 4G, o roteador não suporta *NAT loopback*. Cadastre o domínio no DNS interno (ou no `hosts` das máquinas) apontando para o IP local do servidor. No modo 3 isso não acontece.
+- **Recursos:** reserve uns 2 GB de RAM livres para o mobloc com até 30 atendentes. Confira com `docker stats`.
+- **Demonstração na mesma máquina:** o `demo.sh` também percebe as portas ocupadas e sobe numa porta livre (ex.: `http://IP-DA-MÁQUINA:8090`), separado da produção.
+
 **Backup:** `./backup.sh` salva o banco, a mídia e o `.env` em `./backups` e mantém os últimos 14. Agende no cron (o instalador mostra o comando) e copie a pasta para fora da VPS. **Sem a `APP_ENCRYPTION_KEY` do `.env`, os tokens salvos não podem ser decifrados.** As instruções de restauração estão no topo do `backup.sh`.
 
 **Atualizar:** `git pull && docker compose up -d --build`. As migrações do banco rodam sozinhas quando a API sobe.

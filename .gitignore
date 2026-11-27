@@ -4,3 +4,5 @@ dist/
 *.log
 backups/
 .env.demo
+deploy/nginx-*.conf
+deploy/apache-*.conf

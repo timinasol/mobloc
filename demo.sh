@@ -9,7 +9,8 @@
 #
 # No seu computador: DOMINIO=localhost (abre em https://localhost; aceite o aviso do certificado).
 # Numa VPS: use um subdomínio próprio, ex.: demo.suaempresa.com.br, apontando para ela.
-# Pode rodar na mesma máquina que a produção? Não: as duas usam as portas 80/443.
+# Máquina que já tem outra aplicação nas portas 80/443 (ou a produção do mobloc)? O script percebe e
+# sobe a demonstração numa porta livre, ex.: http://IP-DA-MÁQUINA:8090 (acesso pela rede local).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -33,6 +34,13 @@ esac
 if [ ! -f .env.demo ]; then
   if [ -z "${DOMINIO:-}" ]; then read -rp "Domínio da demonstração [localhost]: " DOMINIO || true; fi
   DOMINIO=${DOMINIO:-localhost}
+  EXTRA=""
+  if ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq '[:.](80|443)$'; then
+    P=${DEMO_PORTA:-8090}; while ss -ltnH | awk '{print $4}' | grep -Eq "[:.]$P\$"; do P=$((P + 1)); done
+    P2=$((P + 1)); while ss -ltnH | awk '{print $4}' | grep -Eq "[:.]$P2\$"; do P2=$((P2 + 1)); done
+    EXTRA=$(printf 'SITE_ADDRESS=:80\nHTTP_BIND=0.0.0.0:%s\nHTTPS_BIND=127.0.0.1:%s' "$P" "$P2")
+    printf '\033[33m%s\033[0m\n' "Portas 80/443 ocupadas nesta máquina: a demonstração vai usar a porta $P (HTTP, rede local)."
+  fi
   umask 077
   cat > .env.demo <<EOF
 # Demonstração, gerado por demo.sh em $(date -Iseconds)
@@ -43,10 +51,17 @@ APP_ENCRYPTION_KEY=$(openssl rand -base64 32)
 META_APP_SECRET=$(openssl rand -hex 16)
 META_VERIFY_TOKEN=demo
 DEMO_PASSWORD=${DEMO_PASSWORD:-demo1234}
+${EXTRA}
 EOF
   NOVO=1
 fi
 DOMINIO=$(grep '^DOMAIN=' .env.demo | cut -d= -f2-)
+URL="https://$DOMINIO"
+if grep -q '^HTTP_BIND=' .env.demo; then
+  PORTA=$(grep '^HTTP_BIND=' .env.demo | cut -d: -f2)
+  IP_LAN=$(hostname -I 2>/dev/null | awk '{print $1}')
+  URL="http://${IP_LAN:-localhost}:$PORTA"
+fi
 
 if [ "${INSTALAR_SEM_BUILD:-}" = "1" ]; then dc up -d; else dc up -d --build; fi
 echo -n "Aguardando a API"
@@ -65,7 +80,7 @@ fi
 SENHA=$(grep '^DEMO_PASSWORD=' .env.demo | cut -d= -f2-)
 cat <<EOF
 
-$(verde "Demonstração no ar: https://$DOMINIO")
+$(verde "Demonstração no ar: $URL")
 
   Entre com um clique na tela de login, ou use (senha de todos: $SENHA):
     Administrador   admin@demo.com.br

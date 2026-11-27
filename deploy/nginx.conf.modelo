@@ -1,0 +1,35 @@
+# mobloc atrás do nginx que já existe na máquina.
+# O instalar.sh gera uma cópia preenchida em deploy/nginx-<domínio>.conf. Para ativar:
+#   sudo cp deploy/nginx-__DOMINIO__.conf /etc/nginx/sites-available/mobloc.conf
+#   sudo ln -s /etc/nginx/sites-available/mobloc.conf /etc/nginx/sites-enabled/
+#   sudo nginx -t && sudo systemctl reload nginx
+#   sudo certbot --nginx -d __DOMINIO__        # HTTPS (Let's Encrypt)
+# Não altera os outros sites do nginx: este bloco só responde por __DOMINIO__.
+
+map $http_upgrade $mobloc_connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 80;
+    server_name __DOMINIO__;
+
+    # anexos até 100 MB (limite de documento do WhatsApp)
+    client_max_body_size 100m;
+
+    location / {
+        proxy_pass http://__DESTINO__;
+        proxy_http_version 1.1;
+        # tempo real (Socket.IO por WebSocket)
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $mobloc_connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 300s;
+        proxy_request_buffering off;
+    }
+}

@@ -1,0 +1,23 @@
+# mobloc atrás do Apache que já existe na máquina.
+# Módulos necessários (uma vez):  sudo a2enmod proxy proxy_http proxy_wstunnel rewrite headers
+# Ativar:
+#   sudo cp deploy/apache-__DOMINIO__.conf /etc/apache2/sites-available/mobloc.conf
+#   sudo a2ensite mobloc && sudo apachectl configtest && sudo systemctl reload apache2
+#   sudo certbot --apache -d __DOMINIO__        # HTTPS (Let's Encrypt)
+
+<VirtualHost *:80>
+    ServerName __DOMINIO__
+    ProxyPreserveHost On
+    ProxyTimeout 3600
+    # anexos até 100 MB
+    LimitRequestBody 104857600
+
+    # tempo real (Socket.IO por WebSocket)
+    RewriteEngine On
+    RewriteCond %{HTTP:Upgrade} =websocket [NC]
+    RewriteRule ^/(.*) ws://__DESTINO__/$1 [P,L]
+
+    RequestHeader set X-Forwarded-Proto expr=%{REQUEST_SCHEME}
+    ProxyPass        / http://__DESTINO__/
+    ProxyPassReverse / http://__DESTINO__/
+</VirtualHost>

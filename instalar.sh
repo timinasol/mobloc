@@ -31,38 +31,91 @@ docker compose version >/dev/null 2>&1 || erro "o plugin 'docker compose' não e
 verde "✓ Docker pronto"
 
 # 2) Configuração (.env)
+porta_ocupada() { ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"; }
+porta_livre_a_partir() { local p=$1; while porta_ocupada "$p"; do p=$((p + 1)); done; echo "$p"; }
+quem_usa() { ss -ltnpH 2>/dev/null | awk -v p=":$1\$" '$4 ~ p {print $NF; exit}' | sed -nE 's/.*\("([^"]+)".*/\1/p'; }
+
 if [ -f .env ]; then
   verde "✓ .env já existe; mantendo a configuração atual"
   # shellcheck disable=SC1091
   set -a; . ./.env; set +a
   DOMINIO=${DOMINIO:-$DOMAIN}
+  MODO=${MOBLOC_MODO:-direto}
 else
   pergunta DOMINIO "Domínio do sistema (ex.: atendimento.suaempresa.com.br)"
   [ -n "$DOMINIO" ] || erro "domínio é obrigatório"
+
+  # Máquina compartilhada? Descobre se 80/443 já têm dono e sugere o modo
+  SUGESTAO=1
+  if porta_ocupada 80 || porta_ocupada 443; then
+    SUGESTAO=2
+    DONO=$(quem_usa 80); DONO=${DONO:-$(quem_usa 443)}
+    amarelo "⚠ As portas 80/443 já estão em uso nesta máquina${DONO:+ (por $DONO)}."
+  fi
+  echo
+  echo "Como este servidor vai receber acessos da internet?"
+  echo "  1) Direto: portas 80 e 443 livres; o mobloc cuida do HTTPS sozinho"
+  echo "  2) Atrás do nginx/Apache que JÁ roda aqui: o mobloc fica numa porta interna e"
+  echo "     o proxy atual encaminha o domínio para ele (a outra aplicação não é afetada)"
+  echo "  3) Cloudflare Tunnel: máquina sem IP público / atrás de roteador, sem abrir portas"
+  pergunta MODO_NUM "Escolha 1, 2 ou 3" "$SUGESTAO"
+  case "$MODO_NUM" in 1) MODO=direto ;; 2) MODO=proxy ;; 3) MODO=tunel ;; *) erro "opção inválida: $MODO_NUM" ;; esac
+  if [ "$MODO" = direto ] && { porta_ocupada 80 || porta_ocupada 443; }; then
+    erro "as portas 80/443 estão em uso; escolha o modo 2 (proxy existente) ou 3 (túnel)"
+  fi
+
+  EXTRA=""
+  if [ "$MODO" != direto ]; then
+    PORTA_HTTP=${PORTA_HTTP:-$(porta_livre_a_partir 8085)}
+    PORTA_HTTPS=$(porta_livre_a_partir $((PORTA_HTTP + 1)))
+    EXTRA=$(printf 'SITE_ADDRESS=:80\nHTTP_BIND=127.0.0.1:%s\nHTTPS_BIND=127.0.0.1:%s' "$PORTA_HTTP" "$PORTA_HTTPS")
+  fi
+  if [ "$MODO" = tunel ]; then
+    echo "No painel da Cloudflare: Zero Trust → Networks → Tunnels → Create tunnel (cloudflared)."
+    echo "Em 'Public hostname', aponte $DOMINIO para o serviço HTTP  web:80"
+    pergunta CLOUDFLARE_TUNNEL_TOKEN "Token do túnel (o texto longo depois de --token)" "" secreto
+    [ -n "$CLOUDFLARE_TUNNEL_TOKEN" ] || erro "o token do túnel é obrigatório no modo 3"
+    EXTRA=$(printf '%s\nCOMPOSE_PROFILES=tunnel\nCLOUDFLARE_TUNNEL_TOKEN=%s' "$EXTRA" "$CLOUDFLARE_TUNNEL_TOKEN")
+  fi
+
   pergunta META_APP_SECRET "Chave secreta do app da Meta (developers.facebook.com → Configurações do app → Básico)" "" secreto
   [ -n "$META_APP_SECRET" ] || erro "a chave secreta do app é obrigatória"
   pergunta META_VERIFY_TOKEN "Token de verificação do webhook (texto livre)" "$(openssl rand -hex 12)"
   umask 077
-  cat > .env <<EOF
-# Gerado por instalar.sh em $(date -Iseconds). Guarde uma cópia em local seguro.
-DOMAIN=$DOMINIO
-POSTGRES_PASSWORD=$(openssl rand -hex 24)
-JWT_SECRET=$(openssl rand -hex 32)
-# NÃO PERCA esta chave: sem ela os tokens da Meta salvos não podem ser lidos
-APP_ENCRYPTION_KEY=$(openssl rand -base64 32)
-META_APP_SECRET=$META_APP_SECRET
-META_VERIFY_TOKEN=$META_VERIFY_TOKEN
-META_GRAPH_VERSION=v23.0
-EOF
-  verde "✓ .env criado (senhas e chaves geradas automaticamente)"
+  {
+    echo "# Gerado por instalar.sh em $(date -Iseconds). Guarde uma cópia em local seguro."
+    echo "MOBLOC_MODO=$MODO"
+    echo "DOMAIN=$DOMINIO"
+    echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
+    echo "JWT_SECRET=$(openssl rand -hex 32)"
+    echo "# NÃO PERCA esta chave: sem ela os tokens da Meta salvos não podem ser lidos"
+    echo "APP_ENCRYPTION_KEY=$(openssl rand -base64 32)"
+    echo "META_APP_SECRET=$META_APP_SECRET"
+    echo "META_VERIFY_TOKEN=$META_VERIFY_TOKEN"
+    echo "META_GRAPH_VERSION=v23.0"
+    [ -n "$EXTRA" ] && echo "$EXTRA"
+  } > .env
+  verde "✓ .env criado no modo '$MODO' (senhas e chaves geradas automaticamente)"
 fi
 
-# 3) DNS (aviso, não bloqueia)
-IP_PUBLICO=$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)
-IP_DNS=$(getent hosts "$DOMINIO" 2>/dev/null | awk '{print $1; exit}' || true)
-if [ -n "$IP_PUBLICO" ] && [ "$IP_DNS" != "$IP_PUBLICO" ]; then
-  amarelo "⚠ $DOMINIO aponta para '${IP_DNS:-nada}', mas este servidor é $IP_PUBLICO."
-  amarelo "  O HTTPS só funciona depois que o DNS apontar para cá (registro A). Pode continuar e corrigir depois."
+# Modo proxy: gera a configuração do nginx/Apache já preenchida (não mexe no proxy sozinho)
+if [ "$MODO" = proxy ]; then
+  DESTINO=$(grep '^HTTP_BIND=' .env | cut -d= -f2-)
+  for srv in nginx apache; do
+    sed -e "s/__DOMINIO__/$DOMINIO/g" -e "s/__DESTINO__/$DESTINO/g" "deploy/$srv.conf.modelo" > "deploy/$srv-$DOMINIO.conf"
+  done
+  verde "✓ Configuração do proxy gerada: deploy/nginx-$DOMINIO.conf e deploy/apache-$DOMINIO.conf"
+fi
+
+# 3) DNS (aviso, não bloqueia; no túnel quem cuida do DNS é a Cloudflare)
+if [ "$MODO" != tunel ]; then
+  IP_PUBLICO=$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)
+  IP_DNS=$(getent hosts "$DOMINIO" 2>/dev/null | awk '{print $1; exit}' || true)
+  if [ -n "$IP_PUBLICO" ] && [ "$IP_DNS" != "$IP_PUBLICO" ]; then
+    amarelo "⚠ $DOMINIO aponta para '${IP_DNS:-nada}', mas o IP público desta rede é $IP_PUBLICO."
+    amarelo "  Crie o registro A do domínio para $IP_PUBLICO e, se a máquina estiver atrás de roteador,"
+    amarelo "  redirecione as portas 80 e 443 do roteador para esta máquina. Pode continuar e corrigir depois."
+  fi
 fi
 
 # 4) Subir os serviços
@@ -110,6 +163,18 @@ if [ "$TEM_NUMERO" = "0" ]; then
 fi
 
 VERIFY=$(grep '^META_VERIFY_TOKEN=' .env | cut -d= -f2-)
+if [ "$MODO" = proxy ]; then
+  DESTINO=$(grep '^HTTP_BIND=' .env | cut -d= -f2-)
+  echo
+  amarelo "Falta um passo: ligar o domínio no proxy que já existe nesta máquina."
+  echo "  O mobloc está respondendo só localmente em http://$DESTINO"
+  echo "  nginx:   siga as linhas do topo de deploy/nginx-$DOMINIO.conf (copiar, ativar, recarregar, certbot)"
+  echo "  Apache:  siga o topo de deploy/apache-$DOMINIO.conf"
+  echo "  A outra aplicação continua igual: o bloco novo só responde por $DOMINIO."
+fi
+if [ "$MODO" = tunel ]; then
+  echo; verde "Túnel: confira no painel da Cloudflare se ele aparece como HEALTHY."
+fi
 cat <<EOF
 
 $(verde "Instalação concluída!")
