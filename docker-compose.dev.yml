@@ -1,0 +1,12 @@
+# Só a infraestrutura para desenvolvimento local: docker compose -f docker-compose.dev.yml up -d
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_DB: atendimento, POSTGRES_USER: atendimento, POSTGRES_PASSWORD: atendimento }
+    ports: ["5432:5432"]
+    volumes: [pgdata-dev:/var/lib/postgresql/data]
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+volumes:
+  pgdata-dev:

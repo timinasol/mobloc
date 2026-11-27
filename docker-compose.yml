@@ -1,0 +1,58 @@
+# Produção numa VPS: docker compose up -d --build
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: atendimento
+      POSTGRES_USER: atendimento
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atendimento"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+
+  api:
+    build: ./apps/api
+    restart: unless-stopped
+    env_file: [{ path: .env, required: false }]
+    environment: &appenv
+      DATABASE_URL: postgres://atendimento:${POSTGRES_PASSWORD}@postgres:5432/atendimento
+      REDIS_URL: redis://redis:6379
+      CORS_ORIGIN: https://${DOMAIN}
+      STORAGE_DIR: /data/media
+    volumes: &media [media:/data/media]   # API e worker compartilham os arquivos
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+
+  worker:
+    build: ./apps/api
+    restart: unless-stopped
+    command: ["node", "dist/worker.js"]
+    env_file: [{ path: .env, required: false }]
+    environment: *appenv
+    volumes: *media
+    depends_on: [api]
+
+  web:
+    build: ./apps/web
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?defina DOMAIN no .env}
+    ports: ["80:80", "443:443"]
+    volumes: [caddydata:/data]
+    depends_on: [api]
+
+volumes:
+  media:
+  pgdata:
+  redisdata:
+  caddydata:

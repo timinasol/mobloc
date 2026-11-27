@@ -1,0 +1,20 @@
+# Modo demonstração: dados fictícios e simulador no lugar da Meta (nada sai para o WhatsApp real).
+#   ./demo.sh            (usa este arquivo junto com o docker-compose.yml)
+services:
+  api:
+    env_file: [{ path: .env.demo, required: true }]
+    environment: &demo
+      DEMO_MODE: "1"
+      META_GRAPH_URL: http://meta-simulador:4010
+      DEMO_SIMULATOR_URL: http://meta-simulador:4010
+  worker:
+    env_file: [{ path: .env.demo, required: true }]
+    environment: *demo
+  meta-simulador:
+    build: ./apps/api
+    restart: unless-stopped
+    command: ["node", "scripts/fake-meta.mjs"]
+    environment:
+      META_APP_SECRET: ${META_APP_SECRET}
+      API_URL: http://api:3000
+      PHONE_NUMBER_ID: "100000000000001"
